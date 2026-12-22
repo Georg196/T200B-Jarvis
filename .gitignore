@@ -1,0 +1,24 @@
+# build outputs
+sdk/
+out/
+dist/
+*.apk
+*.ap_
+*.dex
+
+# secrets / local config
+app/assets/ai_config.json
+ai_config.json
+custom_tests.json
+*.keystore
+*.jks
+*.properties
+*.log
+
+# ide / os
+.idea/
+.gradle/
+.gradle/
+*.iml
+.DS_Store
+Thumbs.db

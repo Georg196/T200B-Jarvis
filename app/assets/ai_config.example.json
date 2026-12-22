@@ -1,0 +1,13 @@
+{
+  "base_url": "https://opencode.ai/inference/go/openai/v1",
+  "api_key": "ВСТАВЬТЕ_СВОЙ_КЛЮЧ",
+  "chat_model": "deepseek-v4.1-flash",
+  "fallback_models": "glm-5.3-flash,qwen3.8-flash",
+  "audio_model": "mimo-v2.6-flash",
+  "ocr_model": "glm-5.3-flash",
+  "session_id": "t200b-jarvis-phone-0001",
+  "tts_enabled": true,
+  "bubble_enabled": false,
+  "auto_interval_sec": 15,
+  "auto_mode": "what"
+}
