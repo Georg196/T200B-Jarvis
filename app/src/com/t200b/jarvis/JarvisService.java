@@ -934,22 +934,6 @@ public final class JarvisService extends Service {
         main.post(this::updateNotification);
     }
 
-    /** Applies the user-configured TTS volume (Prefs.ttsVolume, -1 = leave system volume as is). */
-    private void applyTtsVolume() {
-        try {
-            Prefs p = Prefs.load(this);
-            if (p.ttsVolume >= 0) {
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                if (am != null) {
-                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                    int v = Math.max(0, Math.min(max, p.ttsVolume));
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void speakWithVolume(String text) {
         if (text == null || text.trim().isEmpty()) {
             return;
@@ -964,7 +948,8 @@ public final class JarvisService extends Service {
             }
         } catch (Throwable ignored) {
         }
-        applyTtsVolume();
+        // Deliberately do NOT overwrite STREAM_MUSIC here: the phone's volume keys are the
+        // calibration control. TtsSpeaker boosts the synthesized PCM above the standard max.
         tts.speak(text);
     }
 

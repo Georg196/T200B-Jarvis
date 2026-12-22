@@ -27,8 +27,10 @@
     (мультимодальная модель `mimo-v2.6-flash`).
 - **Видео**: запись ролика очками, кадры извлекаются на телефоне, ИИ отвечает по кадрам.
 - **Импорт с очков**: забрать последнее фото/видео с очков по Wi-Fi и спросить ИИ.
-- **Озвучка**: локальный Android TTS (Google), русский голос, громкость регулируется ползунком
-  в настройках режимов «Тесты» и «Ассистент».
+- **Озвучка**: локальный Android TTS (Google), русский голос. Синтез идёт в WAV, PCM проходит через
+  мягкий лимитер с усилением ~+10 дБ (громче стандартного максимума очков) и играет через AudioTrack
+  на Bluetooth A2DP очков. Громкость калибруется клавишами **+/− телефона** (STREAM_MUSIC) или
+  ползунком в настройках режимов «Тесты» и «Ассистент».
 - **Экран**: «Приглушить экран» (муляж блокировки) — чёрный экран с часами, датой и статусом,
   телефон не блокируется, приложение продолжает работать. Разблокировка — двойной тап или 🔓;
   в режиме «Тесты» на заглушке есть большая кнопка **«⏹ Остановить тесты»**.
@@ -156,6 +158,7 @@ com.t200b.jarvis.CMD_AUTO_START      (extra: interval, mode, tests, question) / 
 com.t200b.jarvis.CMD_IMPORT_WHAT / CMD_IMPORT_ANSWER
 com.t200b.jarvis.CMD_ASK_LAST        (extra question)
 com.t200b.jarvis.CMD_RECONNECT / CMD_UPDATE_BUBBLE
+com.t200b.jarvis.CMD_TEST_TTS / CMD_SPEAK_LAST
 ```
 
 Пример: `adb shell am broadcast -a com.t200b.jarvis.CMD_AUTO_START -n com.t200b.jarvis/.CommandReceiver --ei interval 10 --es mode answer --ez tests true`

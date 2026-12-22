@@ -73,6 +73,8 @@
                 <action android:name="com.t200b.jarvis.CMD_ASK_LAST" />
                 <action android:name="com.t200b.jarvis.CMD_RECONNECT" />
                 <action android:name="com.t200b.jarvis.CMD_UPDATE_BUBBLE" />
+                <action android:name="com.t200b.jarvis.CMD_TEST_TTS" />
+                <action android:name="com.t200b.jarvis.CMD_SPEAK_LAST" />
             </intent-filter>
         </receiver>
 

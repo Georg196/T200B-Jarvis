@@ -24,6 +24,7 @@ import android.text.InputType;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -718,6 +719,7 @@ public class MainActivity extends Activity implements AppState.Listener {
 
         sound.addView(divider());
         sound.addView(makeVolumeBlock(true));
+        sound.addView(hint("Голос усилен примерно на +10 дБ поверх стандартного максимума очков. Клавиши громкости телефона +/− регулируют и запоминают уровень."));
         root.addView(sound);
 
         // How it works
@@ -744,9 +746,7 @@ public class MainActivity extends Activity implements AppState.Listener {
         SeekBar bar = new SeekBar(this);
         bar.setMax(maxMusicVolume);
         bar.setPadding(0, 0, 0, 0);
-        int cur = Prefs.load(this).ttsVolume;
-        if (cur < 0) cur = Math.max(1, Math.round(maxMusicVolume * 0.85f));
-        cur = Math.max(0, Math.min(maxMusicVolume, cur));
+        int cur = currentMediaVolume();
         bar.setProgress(cur);
         if (testsMode) volBarTests = bar;
         else volBarAssist = bar;
@@ -781,6 +781,56 @@ public class MainActivity extends Activity implements AppState.Listener {
         });
         col.addView(bar);
         return col;
+    }
+
+    private int currentMediaVolume() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                int v = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                return Math.max(0, Math.min(maxMusicVolume, v));
+            }
+        } catch (Throwable ignored) {
+        }
+        int v = Prefs.load(this).ttsVolume;
+        if (v < 0) v = Math.max(1, Math.round(maxMusicVolume * 0.85f));
+        return Math.max(0, Math.min(maxMusicVolume, v));
+    }
+
+    private void syncVolumeUi(int v) {
+        int cur = Math.max(0, Math.min(maxMusicVolume, v));
+        if (volBarTests != null && volBarTests.getProgress() != cur) volBarTests.setProgress(cur);
+        if (volBarAssist != null && volBarAssist.getProgress() != cur) volBarAssist.setProgress(cur);
+        updateVolumeLabels(cur);
+    }
+
+    /** Hardware volume keys calibrate the media stream that carries the boosted voice to the glasses. */
+    private void adjustMediaVolume(int direction) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                    direction > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                    AudioManager.FLAG_SHOW_UI);
+            int v = Math.max(0, Math.min(maxMusicVolume, am.getStreamVolume(AudioManager.STREAM_MUSIC)));
+            Prefs p = Prefs.load(this);
+            p.ttsVolume = v;
+            p.save(this);
+            syncVolumeUi(v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                adjustMediaVolume(code == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private void updateVolumeLabels(int v) {
@@ -977,7 +1027,7 @@ public class MainActivity extends Activity implements AppState.Listener {
         vsRow.addView(voiceTestBtn);
         vsRow.addView(dimBtn);
         vsCard.addView(vsRow);
-        vsCard.addView(hint("Голос звучит в очках (Bluetooth A2DP). Приглушённый экран — чёрные часы; разблокировка двойным тапом или кнопкой 🔓."));
+        vsCard.addView(hint("Голос звучит в очках (Bluetooth A2DP), усилен примерно на +10 дБ поверх стандартного максимума. Клавиши +/− телефона тоже регулируют громкость. Приглушённый экран — чёрные часы; разблокировка двойным тапом или кнопкой 🔓."));
         root.addView(vsCard);
 
         root.addView(sectionLabel("ПРОЧЕЕ"));
@@ -1707,8 +1757,7 @@ public class MainActivity extends Activity implements AppState.Listener {
             updatingUi = false;
         }
         if (!volTracking) {
-            int curVol = ap.ttsVolume >= 0 ? ap.ttsVolume : Math.round(maxMusicVolume * 0.85f);
-            curVol = Math.max(0, Math.min(maxMusicVolume, curVol));
+            int curVol = currentMediaVolume();
             if (volBarTests != null && volBarTests.getProgress() != curVol) volBarTests.setProgress(curVol);
             if (volBarAssist != null && volBarAssist.getProgress() != curVol) volBarAssist.setProgress(curVol);
             updateVolumeLabels(curVol);

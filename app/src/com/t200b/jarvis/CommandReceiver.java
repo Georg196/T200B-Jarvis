@@ -67,6 +67,12 @@ public class CommandReceiver extends BroadcastReceiver {
             case "com.t200b.jarvis.CMD_UPDATE_BUBBLE":
                 action = JarvisService.ACTION_UPDATE_BUBBLE;
                 break;
+            case "com.t200b.jarvis.CMD_TEST_TTS":
+                action = JarvisService.ACTION_TEST_TTS;
+                break;
+            case "com.t200b.jarvis.CMD_SPEAK_LAST":
+                action = JarvisService.ACTION_SPEAK_LAST;
+                break;
             default:
                 return;
         }
