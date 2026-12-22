@@ -58,6 +58,7 @@ public final class JarvisService extends Service {
     public static final String ACTION_TALK_START = "com.t200b.jarvis.action.TALK_START";
     public static final String ACTION_TALK_STOP = "com.t200b.jarvis.action.TALK_STOP";
     public static final String ACTION_TEST_TTS = "com.t200b.jarvis.action.TEST_TTS";
+    public static final String ACTION_VOL_TEST = "com.t200b.jarvis.action.VOL_TEST";
     public static final String ACTION_AUTO_START = "com.t200b.jarvis.action.AUTO_START";
     public static final String ACTION_AUTO_STOP = "com.t200b.jarvis.action.AUTO_STOP";
     public static final String ACTION_VIDEO_START_WHAT = "com.t200b.jarvis.action.VIDEO_START_WHAT";
@@ -175,7 +176,7 @@ public final class JarvisService extends Service {
                 }
                 ble.sendSetTime();
                 ble.queryBattery();
-                ble.setLedBrightness(0);
+                ble.queryGlassesVolume();
             } else if (!connecting && !AppState.busy) {
                 AppState.status = (detail == null || detail.isEmpty()) ? "Поиск очков…" : detail;
             }
@@ -185,6 +186,11 @@ public final class JarvisService extends Service {
 
         @Override
         public void onNotification(int commandId, byte[] payload) {
+            if (commandId == 0x69 && payload != null && payload.length >= 3) {
+                Log.i(TAG, "state: glasses volume sys=" + (payload[0] & 0xFF)
+                        + " media=" + (payload[1] & 0xFF) + " call=" + (payload[2] & 0xFF));
+                AppState.notifyChanged();
+            }
             if (commandId == 0x25) {
                 String ssid = new String(payload, StandardCharsets.UTF_8).replace("\u0000", "").trim();
                 if (!ssid.isEmpty()) {
@@ -419,6 +425,16 @@ public final class JarvisService extends Service {
             case ACTION_TEST_TTS:
                 main.post(() -> speakWithVolume("Ответ: два"));
                 break;
+            case ACTION_VOL_TEST: {
+                int vtype = intent == null ? 1 : intent.getIntExtra("vol_type", 1);
+                int vval = intent == null ? 16 : intent.getIntExtra("vol_value", 16);
+                Log.i(TAG, "service: VOL_TEST type=" + vtype + " value=" + vval);
+                main.post(() -> {
+                    ble.setGlassesVolume(vtype, vval);
+                    ble.queryGlassesVolume();
+                });
+                break;
+            }
             case ACTION_STOP:
                 stopSelf();
                 break;
@@ -552,9 +568,7 @@ public final class JarvisService extends Service {
         recording = true;
         AppState.recording = true;
         acquireWakeLock("video");
-        ble.setLedBrightness(0);
         ble.startVideo();
-        ble.setLedBrightness(0);
         setStatus("Идёт запись видео… нажмите «Стоп»");
         main.removeCallbacks(autoStopRunnable);
         main.postDelayed(autoStopRunnable, 60000);
@@ -1027,10 +1041,6 @@ public final class JarvisService extends Service {
         AppState.testsRunning = false;
         main.removeCallbacks(autoTick);
         releaseWakeLock();
-        try {
-            ble.setLedBrightness(0);
-        } catch (Throwable ignored) {
-        }
         Log.i(TAG, "task: AUTO STOP");
         setStatus("Авто-режим остановлен");
         updateBubble();
@@ -1112,24 +1122,20 @@ public final class JarvisService extends Service {
         long t0 = System.currentTimeMillis();
         step("Тесты: делаю снимок очками…");
         ble.sendSetTime();
-        ble.setLedBrightness(0);
         sleepQuiet(120);
         playShutter();
         ble.takePhoto(0x30);
-        ble.setLedBrightness(0);
         try {
             Thread.sleep(350);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             return;
         }
-        ble.setLedBrightness(0);
         if (!autoRunning) {
             return;
         }
         // Same proven path as the manual photo button: full-resolution frame over glasses Wi-Fi.
         GlassesWifi.Result res = fetchMedia(GlassesWifi.KIND_PHOTO, toTimecode(t0 - 15000), false, capDir, true);
-        ble.setLedBrightness(0);
         if (!autoRunning) {
             return;
         }
@@ -1242,7 +1248,6 @@ public final class JarvisService extends Service {
         long t0 = System.currentTimeMillis();
 
         step("2/6 Делаю снимок очками…");
-        ble.setLedBrightness(0);
         sleepQuiet(120);
         playShutter();
         ble.takePhoto(0x30);
@@ -1251,8 +1256,6 @@ public final class JarvisService extends Service {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
-        // The capture itself may switch the fill light on, so extinguish it again right after.
-        ble.setLedBrightness(0);
 
         File full = null;
         File previewFile = null;
@@ -1279,7 +1282,6 @@ public final class JarvisService extends Service {
                 photoLatch = l2;
             }
             playShutter();
-            ble.setLedBrightness(0);
             ble.takePhoto(0x31);
             boolean ok = l2.await(14000, TimeUnit.MILLISECONDS);
             byte[] pj = null;
@@ -1299,7 +1301,6 @@ public final class JarvisService extends Service {
         if (full == null) {
             throw new Exception("Не удалось получить фото с очков (ни Wi‑Fi, ни BLE)");
         }
-        ble.setLedBrightness(0);
         step("Кадр получен: " + MediaUtils.formatSize(full.length()));
         processMedia(Collections.singletonList(full), mode, question, source, full.getAbsolutePath(), false);
     }
@@ -1313,7 +1314,6 @@ public final class JarvisService extends Service {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        ble.setLedBrightness(0);
         File capDir = new File(getExternalFilesDir(null), "captures");
         //noinspection ResultOfMethodCallIgnored
         capDir.mkdirs();
@@ -1535,10 +1535,6 @@ public final class JarvisService extends Service {
             }
             throw lastErr != null ? lastErr : new Exception("Wi‑Fi очков не подключился (таймаут)");
         } finally {
-            try {
-                ble.setLedBrightness(0);
-            } catch (Throwable ignored) {
-            }
             if (finish) {
                 try {
                     ble.finishTransfer(false);

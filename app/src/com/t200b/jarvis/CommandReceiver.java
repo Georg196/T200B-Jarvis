@@ -73,6 +73,9 @@ public class CommandReceiver extends BroadcastReceiver {
             case "com.t200b.jarvis.CMD_SPEAK_LAST":
                 action = JarvisService.ACTION_SPEAK_LAST;
                 break;
+            case "com.t200b.jarvis.CMD_VOL_TEST":
+                action = JarvisService.ACTION_VOL_TEST;
+                break;
             default:
                 return;
         }
@@ -89,6 +92,12 @@ public class CommandReceiver extends BroadcastReceiver {
         }
         if (intent.hasExtra("tests")) {
             si.putExtra("tests", intent.getBooleanExtra("tests", false));
+        }
+        if (intent.hasExtra("vol_type")) {
+            si.putExtra("vol_type", intent.getIntExtra("vol_type", 1));
+        }
+        if (intent.hasExtra("vol_value")) {
+            si.putExtra("vol_value", intent.getIntExtra("vol_value", 16));
         }
         try {
             if (Build.VERSION.SDK_INT >= 26) {

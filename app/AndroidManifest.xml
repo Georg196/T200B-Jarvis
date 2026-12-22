@@ -75,6 +75,7 @@
                 <action android:name="com.t200b.jarvis.CMD_UPDATE_BUBBLE" />
                 <action android:name="com.t200b.jarvis.CMD_TEST_TTS" />
                 <action android:name="com.t200b.jarvis.CMD_SPEAK_LAST" />
+                <action android:name="com.t200b.jarvis.CMD_VOL_TEST" />
             </intent-filter>
         </receiver>
 

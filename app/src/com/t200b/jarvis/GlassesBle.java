@@ -521,12 +521,6 @@ public final class GlassesBle {
 
     // ---------------- high level commands ----------------
 
-    /** LED fill light brightness: 0 = off (attempt), 0x30 low, 0x31 mid, 0x32 high. */
-    public void setLedBrightness(int value) {
-        Log.i(TAG, "ble: LED brightness -> 0x" + Integer.toHexString(value & 0xFF));
-        sendCommand(0x01, new byte[]{(byte) (value & 0xFF)});
-    }
-
     public void takePhoto(int param) {
         resetPhotoState(true);
         Log.i(TAG, "ble: TAKE_PHOTO param=0x" + Integer.toHexString(param));
@@ -555,6 +549,27 @@ public final class GlassesBle {
 
     public void queryBattery() {
         sendCommand(0x17, new byte[]{0x00});
+    }
+
+    /** Sets one of the glasses' internal volume channels (0 system, 1 media, 2 call). */
+    public void setGlassesVolume(int type, int value) {
+        Log.i(TAG, "ble: SET_VOLUME type=" + type + " value=" + value);
+        sendCommand(0x70, new byte[]{(byte) (type & 0xFF), (byte) (value & 0xFF)});
+    }
+
+    /** Asks the glasses to report all three internal volume levels (reply 0x69). */
+    public void queryGlassesVolume() {
+        sendCommand(0x69, new byte[]{0x00});
+    }
+
+    private static String hex(byte[] b) {
+        if (b == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(String.format("%02x", x & 0xFF));
+        }
+        return sb.toString();
     }
 
     public void sendSetTime() {
@@ -610,6 +625,9 @@ public final class GlassesBle {
                     + " crc=" + (crc == gotCrc ? "ok" : "bad(" + gotCrc + ")"));
             final int fcmd = cmd;
             final byte[] fpayload = payload;
+            if (fcmd == 0x69 || fcmd == 0x70 || fcmd == 0x32) {
+                Log.i(TAG, "ble rx VOLUME cmd=0x" + Integer.toHexString(fcmd) + " payload=" + hex(fpayload));
+            }
             if (fcmd == 0x25) {
                 String ssid = new String(fpayload, StandardCharsets.UTF_8).replace("\u0000", "").trim();
                 Log.i(TAG, "ble rx WIFI SSID='" + ssid + "'");
