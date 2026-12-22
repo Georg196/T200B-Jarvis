@@ -521,6 +521,12 @@ public final class GlassesBle {
 
     // ---------------- high level commands ----------------
 
+    /** LED fill light brightness: 0 = off (attempt), 0x30 low, 0x31 mid, 0x32 high. */
+    public void setLedBrightness(int value) {
+        Log.i(TAG, "ble: LED brightness -> 0x" + Integer.toHexString(value & 0xFF));
+        sendCommand(0x01, new byte[]{(byte) (value & 0xFF)});
+    }
+
     public void takePhoto(int param) {
         resetPhotoState(true);
         Log.i(TAG, "ble: TAKE_PHOTO param=0x" + Integer.toHexString(param));

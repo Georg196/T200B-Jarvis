@@ -111,6 +111,29 @@ public final class GlassesWifi {
         }
     }
 
+    /** Extracts a YYYYMMDDHHMMSS stamp from a capture file name (e.g. EVENT/20261222202124738.jpg). */
+    private static long filenameTimecode(String name) {
+        if (name == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(20\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})")
+                .matcher(name);
+        if (m.find()) {
+            try {
+                return Long.parseLong(m.group(0));
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
+    }
+
+    /** Normalises a stamp to YYYYMMDDHHMMSS and rejects implausible values (1970/2098 clock glitches). */
+    private static long plausibleTimecode(long tc) {
+        if (tc <= 0) return 0;
+        while (tc > 99_999_999_999_999L) tc /= 10;
+        long year = tc / 10_000_000_000L;
+        return (year >= 2020 && year <= 2035) ? tc : 0;
+    }
+
     private static String encodePath(String name) {
         StringBuilder sb = new StringBuilder();
         for (String part : name.split("/")) {
@@ -373,6 +396,11 @@ public final class GlassesWifi {
     }
 
     public static Session openSession(Context context, String ssid, Progress progress) throws Exception {
+        return openSession(context, ssid, progress, 45000, 50000);
+    }
+
+    public static Session openSession(Context context, String ssid, Progress progress,
+                                      int requestTimeoutMs, int latchTimeoutMs) throws Exception {
         Context app = context.getApplicationContext();
         if (!hasWifiPermission(app)) {
             throw new Exception("Нет разрешения Nearby Wi‑Fi / Геолокация (выдайте в приложении)");
@@ -419,13 +447,13 @@ public final class GlassesWifi {
         };
         if (progress != null) progress.onProgress("Подключаюсь к Wi‑Fi очков…");
         try {
-            cm.requestNetwork(request, cb, 45000);
+            cm.requestNetwork(request, cb, requestTimeoutMs);
         } catch (Throwable t) {
             String msg = t.getMessage() == null ? t.toString() : t.getMessage();
             if (isVpnActive(app)) msg = msg + " (VPN активен — выключите VPN)";
             throw new Exception("Не удалось запросить Wi‑Fi очков: " + msg);
         }
-        boolean ok = latch.await(50000, TimeUnit.MILLISECONDS);
+        boolean ok = latch.await(latchTimeoutMs, TimeUnit.MILLISECONDS);
         Network network = networkRef.get();
         if (!ok || network == null) {
             try {
@@ -486,8 +514,12 @@ public final class GlassesWifi {
                 RemoteFile rf = new RemoteFile();
                 rf.name = file.optString("name", "").trim();
                 rf.size = file.optLong("size", -1L);
-                rf.timecode = parseTimecode(file.optString("createtimestr", ""));
-                if (rf.timecode == 0) rf.timecode = parseTimecode(rf.name);
+                long fromName = filenameTimecode(rf.name);
+                long fromManifest = plausibleTimecode(parseTimecode(file.optString("createtimestr", "")));
+                // The file name is written by the camera at capture time and is more reliable than
+                // the manifest timestamp, which sometimes jumps to 1970/2098 after a clock reset.
+                rf.timecode = fromName > 0 ? fromName : fromManifest;
+                if (rf.timecode == 0) rf.timecode = plausibleTimecode(parseTimecode(rf.name));
                 rf.video = isVideoName(rf.name);
                 if (!rf.name.isEmpty()) out.add(rf);
             }

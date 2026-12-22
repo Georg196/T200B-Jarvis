@@ -49,6 +49,9 @@ public final class PddDb {
 
     public static final class MatchResult {
         public int answerN;
+        public int chosenIndex = -1;
+        /** Label of the chosen option as printed on screen ("1", "А", "Б", ...). */
+        public String answerLabel = "";
         public float confidence;
         public float qScore;
         public float optScore;
@@ -450,6 +453,8 @@ public final class PddDb {
         int n = optNumbers != null && bestIdx < optNumbers.length ? optNumbers[bestIdx] : bestIdx + 1;
         if (n <= 0) n = bestIdx + 1;
         r.answerN = n;
+        r.chosenIndex = bestIdx;
+        r.answerLabel = String.valueOf(n);
         r.confidence = bestCombined;
         r.qScore = bestQ;
         r.optScore = bestOpt;
@@ -467,18 +472,42 @@ public final class PddDb {
         JSONArray opts = ocr.optJSONArray("options");
         int len = opts == null ? 0 : opts.length();
         int[] nums = new int[len];
+        String[] labels = new String[len];
         String[] texts = new String[len];
         for (int i = 0; i < len; i++) {
             Object item = opts.opt(i);
             if (item instanceof JSONObject) {
                 JSONObject o = (JSONObject) item;
                 nums[i] = o.optInt("n", i + 1);
+                labels[i] = o.optString("label", "").trim();
                 texts[i] = o.optString("text", o.optString("answer_text", ""));
             } else {
                 nums[i] = i + 1;
+                labels[i] = "";
                 texts[i] = String.valueOf(item);
             }
         }
-        return match(q, nums, texts);
+        MatchResult r = match(q, nums, texts);
+        if (r != null) {
+            String label = "";
+            if (r.chosenIndex >= 0 && r.chosenIndex < len) {
+                label = labels[r.chosenIndex];
+            }
+            label = cleanOptionLabel(label);
+            r.answerLabel = label.isEmpty() ? String.valueOf(r.answerN) : label;
+        }
+        return r;
+    }
+
+    private static String cleanOptionLabel(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        while (t.endsWith(".") || t.endsWith(")") || t.endsWith(":")) {
+            t = t.substring(0, t.length() - 1).trim();
+        }
+        if (t.length() > 3) {
+            t = t.substring(0, 3).trim();
+        }
+        return t;
     }
 }

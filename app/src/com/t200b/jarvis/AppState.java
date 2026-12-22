@@ -6,6 +6,7 @@ import android.os.Looper;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /** Process-wide observable state shared by JarvisService and MainActivity. */
 public final class AppState {
@@ -40,7 +41,33 @@ public final class AppState {
     public static volatile long lastAnswerTime = 0L;
     public static volatile List<String> lastImagePaths = Collections.emptyList();
 
+    private static final List<String> steps = Collections.synchronizedList(new ArrayList<>());
+
     private AppState() {
+    }
+
+    /** Adds a timestamped progress line shown in the UI ("ЧТО ПРОИСХОДИТ"). */
+    public static void addStep(String line) {
+        if (line == null || line.trim().isEmpty()) {
+            return;
+        }
+        String t = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date());
+        steps.add(t + "  " + line.trim());
+        while (steps.size() > 40) {
+            steps.remove(0);
+        }
+        notifyChanged();
+    }
+
+    public static List<String> stepsSnapshot() {
+        synchronized (steps) {
+            return new ArrayList<>(steps);
+        }
+    }
+
+    public static void clearSteps() {
+        steps.clear();
+        notifyChanged();
     }
 
     public static void addListener(Listener l) {

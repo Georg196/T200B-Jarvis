@@ -175,7 +175,7 @@ public final class VisionClient {
                 + "Не решай. Верни ТОЛЬКО JSON без markdown: "
                 + "{\"question\":\"<текст>\",\"options\":[{\"n\":1,\"text\":\"<вариант 1>\"},{\"n\":2,\"text\":\"<вариант 2>\"}]}. "
                 + "Если номера не видны — нумеруй по порядку сверху вниз.";
-        byte[] jpeg = MediaUtils.compressImageToBytes(image, 2200, 88);
+        byte[] jpeg = MediaUtils.compressImageToBytes(image, 1700, 84);
         JSONArray content = new JSONArray();
         content.put(new JSONObject().put("type", "text").put("text", prompt));
         JSONObject img = new JSONObject();
@@ -198,6 +198,63 @@ public final class VisionClient {
             } catch (Exception e) {
                 last = e;
                 Log.w(TAG, "ai: OCR model " + model + " failed: " + e.getMessage());
+            }
+        }
+        throw last != null ? last : new Exception("OCR недоступен");
+    }
+
+    /**
+     * OCR for "Tests" mode: finds all test tasks on the photo.
+     * Returns a JSONArray of {"label":"Задание 1", "question":"...", "options":[{"label":"1","text":"..."}]}
+     * (empty array when the photo has no test question).
+     */
+    public static JSONArray readTasks(Prefs cfg, File image) throws Exception {
+        if (cfg.apiKey == null || cfg.apiKey.trim().isEmpty()) {
+            throw new Exception("В настройках не задан API-ключ");
+        }
+        if (image == null || !image.exists()) {
+            throw new Exception("Файл изображения не найден");
+        }
+        String prompt = "На изображении страница теста или экзамена. Найди ВСЕ вопросы с вариантами ответов "
+                + "(одно или несколько заданий). Для каждого задания перепиши дословно: его номер/название, если видно "
+                + "(например «Задание 1», «Вопрос 4»), текст вопроса и каждый вариант ответа вместе с его обозначением "
+                + "на экране (цифра 1/2/3 или буква А/Б/В/A/B/C). Не решай. "
+                + "Верни ТОЛЬКО JSON без markdown: {\"tasks\":[{\"label\":\"Задание 1\",\"question\":\"<текст вопроса>\","
+                + "\"options\":[{\"label\":\"1\",\"text\":\"<вариант>\"},{\"label\":\"2\",\"text\":\"<вариант>\"}]}]}. "
+                + "Если на изображении нет тестового вопроса с вариантами ответов — верни {\"tasks\":[]}.";
+        byte[] jpeg = MediaUtils.compressImageToBytes(image, 1700, 84);
+        JSONArray content = new JSONArray();
+        content.put(new JSONObject().put("type", "text").put("text", prompt));
+        JSONObject img = new JSONObject();
+        img.put("type", "image_url");
+        img.put("image_url", new JSONObject().put("url", "data:image/jpeg;base64,"
+                + Base64.encodeToString(jpeg, Base64.NO_WRAP)));
+        content.put(img);
+        Exception last = null;
+        for (String model : cfg.ocrModels()) {
+            try {
+                String txt = postWithRetry(cfg, model, content, true, 5000);
+                JSONObject obj = extractJsonObject(txt);
+                if (obj != null) {
+                    JSONArray tasks = obj.optJSONArray("tasks");
+                    if (tasks != null) {
+                        Log.i(TAG, "ai: OCR tasks " + model + " -> " + tasks.length() + " " + txt.replace('\n', ' ').substring(0, Math.min(300, txt.length())));
+                        return tasks;
+                    }
+                    if (obj.optString("question", "").trim().length() >= 3) {
+                        // legacy single-task shape
+                        JSONArray arr = new JSONArray();
+                        arr.put(obj);
+                        return arr;
+                    }
+                    if (txt.replace(" ", "").contains("\"tasks\":[]")) {
+                        return new JSONArray();
+                    }
+                }
+                last = new Exception("OCR: не JSON (" + (txt == null ? "" : txt.substring(0, Math.min(120, txt.length()))) + ")");
+            } catch (Exception e) {
+                last = e;
+                Log.w(TAG, "ai: OCR tasks model " + model + " failed: " + e.getMessage());
             }
         }
         throw last != null ? last : new Exception("OCR недоступен");

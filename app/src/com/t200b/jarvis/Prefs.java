@@ -30,6 +30,7 @@ public final class Prefs {
     public int ttsVolume = -1;
     public boolean ttsEnabled = true;
     public boolean bubbleEnabled = false;
+    public boolean shutterSound = true;
     public int autoIntervalSec = 15;
     public String autoMode = "what";
     public String lastSsid = "";
@@ -50,6 +51,7 @@ public final class Prefs {
         p.sessionId = sp.getString("session_id", "");
         p.ttsEnabled = sp.getBoolean("tts_enabled", true);
         p.bubbleEnabled = sp.getBoolean("bubble_enabled", false);
+        p.shutterSound = sp.getBoolean("shutter_sound", true);
         p.autoIntervalSec = sp.getInt("auto_interval_sec", 15);
         p.autoMode = sp.getString("auto_mode", "what");
         p.lastSsid = sp.getString("last_ssid", "");
@@ -84,6 +86,7 @@ public final class Prefs {
                 .putString("session_id", trim(sessionId))
                 .putBoolean("tts_enabled", ttsEnabled)
                 .putBoolean("bubble_enabled", bubbleEnabled)
+                .putBoolean("shutter_sound", shutterSound)
                 .putInt("auto_interval_sec", autoIntervalSec)
                 .putString("auto_mode", trim(autoMode))
                 .putString("last_ssid", trim(lastSsid))
@@ -147,6 +150,7 @@ public final class Prefs {
             if (j.has("session_id")) p.sessionId = j.optString("session_id", p.sessionId);
             if (j.has("tts_enabled")) p.ttsEnabled = j.optBoolean("tts_enabled", p.ttsEnabled);
             if (j.has("bubble_enabled")) p.bubbleEnabled = j.optBoolean("bubble_enabled", p.bubbleEnabled);
+            if (j.has("shutter_sound")) p.shutterSound = j.optBoolean("shutter_sound", p.shutterSound);
             if (j.has("auto_interval_sec")) p.autoIntervalSec = j.optInt("auto_interval_sec", p.autoIntervalSec);
             if (j.has("auto_mode")) p.autoMode = j.optString("auto_mode", p.autoMode);
             if (j.has("last_ssid")) p.lastSsid = j.optString("last_ssid", p.lastSsid);

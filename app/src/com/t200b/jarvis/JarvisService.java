@@ -13,7 +13,11 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.media.AudioDeviceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -21,6 +25,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -52,6 +57,7 @@ public final class JarvisService extends Service {
     public static final String ACTION_PHOTO_DOC = "com.t200b.jarvis.action.PHOTO_DOC";
     public static final String ACTION_TALK_START = "com.t200b.jarvis.action.TALK_START";
     public static final String ACTION_TALK_STOP = "com.t200b.jarvis.action.TALK_STOP";
+    public static final String ACTION_TEST_TTS = "com.t200b.jarvis.action.TEST_TTS";
     public static final String ACTION_AUTO_START = "com.t200b.jarvis.action.AUTO_START";
     public static final String ACTION_AUTO_STOP = "com.t200b.jarvis.action.AUTO_STOP";
     public static final String ACTION_VIDEO_START_WHAT = "com.t200b.jarvis.action.VIDEO_START_WHAT";
@@ -97,6 +103,7 @@ public final class JarvisService extends Service {
     private GlassesWifi.Session autoSession;
     private String lastAutoAnswer = "";
     private PowerManager.WakeLock wakeLock;
+    private PowerManager.WakeLock serviceWake;
     private int autoErrors = 0;
     private final Runnable autoTick = new Runnable() {
         @Override
@@ -128,6 +135,8 @@ public final class JarvisService extends Service {
     private final Object ssidLock = new Object();
     private String lastSsid;
     private volatile String cachedSsid = "";
+    private final java.util.Set<String> knownGlassesFiles = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    private volatile String lastAutoPhotoName = "";
 
     private final Runnable reconnectRunnable = new Runnable() {
         @Override
@@ -162,10 +171,11 @@ public final class JarvisService extends Service {
             Log.i(TAG, "state: ble connected=" + connected + " connecting=" + connecting + " detail=" + detail);
             if (connected) {
                 if (!AppState.busy) {
-                    AppState.status = "Очки на связи";
+                    AppState.status = "Готов к работе";
                 }
                 ble.sendSetTime();
                 ble.queryBattery();
+                ble.setLedBrightness(0);
             } else if (!connecting && !AppState.busy) {
                 AppState.status = (detail == null || detail.isEmpty()) ? "Поиск очков…" : detail;
             }
@@ -259,6 +269,7 @@ public final class JarvisService extends Service {
         AppState.recording = false;
         startForegroundCompat();
         logAudioDevices();
+        acquireServiceWake();
         main.postDelayed(reconnectRunnable, 400);
         updateBubble();
         AppState.notifyChanged();
@@ -405,6 +416,9 @@ public final class JarvisService extends Service {
                     main.post(() -> speakWithVolume(AppState.lastAnswer));
                 }
                 break;
+            case ACTION_TEST_TTS:
+                main.post(() -> speakWithVolume("Ответ: два"));
+                break;
             case ACTION_STOP:
                 stopSelf();
                 break;
@@ -431,6 +445,7 @@ public final class JarvisService extends Service {
         }
         testsRun = false;
         releaseWakeLock();
+        releaseServiceWake();
         try {
             worker.shutdownNow();
         } catch (Throwable ignored) {
@@ -537,7 +552,9 @@ public final class JarvisService extends Service {
         recording = true;
         AppState.recording = true;
         acquireWakeLock("video");
+        ble.setLedBrightness(0);
         ble.startVideo();
+        ble.setLedBrightness(0);
         setStatus("Идёт запись видео… нажмите «Стоп»");
         main.removeCallbacks(autoStopRunnable);
         main.postDelayed(autoStopRunnable, 60000);
@@ -795,6 +812,128 @@ public final class JarvisService extends Service {
         return "что это?";
     }
 
+    private static void sleepQuiet(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Short synthesized shutter click played ONLY through the glasses (Bluetooth A2DP output).
+     * If the glasses' A2DP output is not present, nothing is played — never the phone speaker.
+     */
+    private void playShutter() {
+        try {
+            if (!Prefs.load(this).shutterSound) {
+                Log.i(TAG, "shutter: disabled in prefs");
+                return;
+            }
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            AudioDeviceInfo target = null;
+            for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    String n = d.getProductName() == null ? "" : d.getProductName().toString().toUpperCase(Locale.ROOT);
+                    if (n.contains("T200") || n.contains("484B")) {
+                        target = d;
+                        break;
+                    }
+                    if (target == null && t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                        target = d;
+                    }
+                }
+            }
+            if (target == null) {
+                Log.w(TAG, "shutter: glasses A2DP output not found — skipped (not playing on phone speaker)");
+                return;
+            }
+            // Two short noise bursts → camera-shutter-like click, 16-bit mono 44.1 kHz.
+            int sr = 44100;
+            int n1 = (int) (sr * 0.045);
+            int gap = (int) (sr * 0.055);
+            int n2 = (int) (sr * 0.075);
+            short[] pcm = new short[n1 + gap + n2];
+            java.util.Random rnd = new java.util.Random(System.nanoTime());
+            for (int i = 0; i < n1; i++) {
+                double env = 1.0 - (double) i / n1;
+                pcm[i] = (short) (rnd.nextGaussian() * 6500 * env * env);
+            }
+            for (int i = 0; i < n2; i++) {
+                double env = 1.0 - (double) i / n2;
+                pcm[n1 + gap + i] = (short) (rnd.nextGaussian() * 9500 * env * env * env);
+            }
+            final AudioTrack track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build())
+                    .setBufferSizeInBytes(pcm.length * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build();
+            try {
+                track.setPreferredDevice(target);
+            } catch (Throwable ignored) {
+            }
+            track.write(pcm, 0, pcm.length);
+            track.play();
+            Log.i(TAG, "shutter: played on " + target.getType() + " '" + target.getProductName() + "'");
+            main.postDelayed(() -> {
+                try {
+                    track.stop();
+                    track.release();
+                } catch (Throwable ignored) {
+                }
+            }, 400);
+        } catch (Throwable t) {
+            Log.w(TAG, "shutter: failed: " + t.getMessage());
+        }
+    }
+
+    private void acquireServiceWake() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) return;
+            if (serviceWake == null) {
+                serviceWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "T200BJarvis:service");
+                serviceWake.setReferenceCounted(false);
+            }
+            if (!serviceWake.isHeld()) {
+                serviceWake.acquire();
+                Log.i(TAG, "wakelock: service held");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "wakelock service failed: " + t.getMessage());
+        }
+    }
+
+    private void releaseServiceWake() {
+        try {
+            if (serviceWake != null && serviceWake.isHeld()) {
+                serviceWake.release();
+                Log.i(TAG, "wakelock: service released");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Sets status and appends a timestamped line to the "ЧТО ПРОИСХОДИТ" log in the app. */
+    private void step(String s) {
+        AppState.status = s == null ? "" : s;
+        AppState.addStep(s == null ? "" : s);
+        AppState.notifyChanged();
+        main.post(this::updateNotification);
+    }
+
     /** Applies the user-configured TTS volume (Prefs.ttsVolume, -1 = leave system volume as is). */
     private void applyTtsVolume() {
         try {
@@ -814,6 +953,16 @@ public final class JarvisService extends Service {
     private void speakWithVolume(String text) {
         if (text == null || text.trim().isEmpty()) {
             return;
+        }
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                // Make sure media audio (TTS) is routed normally (to Bluetooth A2DP glasses when connected).
+                if (am.getMode() != AudioManager.MODE_NORMAL) {
+                    am.setMode(AudioManager.MODE_NORMAL);
+                }
+            }
+        } catch (Throwable ignored) {
         }
         applyTtsVolume();
         tts.speak(text);
@@ -893,6 +1042,10 @@ public final class JarvisService extends Service {
         AppState.testsRunning = false;
         main.removeCallbacks(autoTick);
         releaseWakeLock();
+        try {
+            ble.setLedBrightness(0);
+        } catch (Throwable ignored) {
+        }
         Log.i(TAG, "task: AUTO STOP");
         setStatus("Авто-режим остановлен");
         updateBubble();
@@ -918,6 +1071,7 @@ public final class JarvisService extends Service {
         final long cycleStart = System.currentTimeMillis();
         Log.i(TAG, "task: AUTO cycle start mode=" + mode + " interval=" + interval);
         worker.execute(() -> {
+            boolean failed = false;
             try {
                 if (!autoRunning) {
                     return;
@@ -926,8 +1080,21 @@ public final class JarvisService extends Service {
                 doAutoPhoto(mode, q, cycleStart);
                 autoErrors = 0;
             } catch (Throwable t) {
-                autoErrors++;
-                failQuiet("Авто", t);
+                String em = t.getMessage() == null ? "" : t.getMessage();
+                if ("__auto_stopped__".equals(em) || !autoRunning) {
+                    Log.i(TAG, "task: AUTO cycle stopped");
+                } else if (testsRun) {
+                    failed = true;
+                    autoErrors++;
+                    Log.w(TAG, "task: TESTS cycle failed quietly: " + em);
+                    String shortMsg = em.length() > 64 ? em.substring(0, 62) + "…" : em;
+                    AppState.addStep("Тесты: " + shortMsg + " — продолжаю");
+                    setStatus("Тесты: нет нового кадра — пробую снова");
+                } else {
+                    failed = true;
+                    autoErrors++;
+                    failQuiet("Авто", t);
+                }
             } finally {
                 cycleAuto = false;
                 busy = false;
@@ -938,7 +1105,7 @@ public final class JarvisService extends Service {
                     // Answer is delivered when the cycle ends: start the next shot right away
                     // (tests mode) or after the chosen pause (auto mode).
                     long elapsed = System.currentTimeMillis() - cycleStart;
-                    long delay = testsRun ? 0L : interval * 1000L;
+                    long delay = testsRun ? (failed ? 1600L : 0L) : interval * 1000L;
                     Log.i(TAG, "task: AUTO next in " + delay + "ms after answer (cycle " + elapsed + "ms)");
                     main.postDelayed(autoTick, delay);
                 } else {
@@ -958,18 +1125,29 @@ public final class JarvisService extends Service {
             closeAutoSession();
         }
         long t0 = System.currentTimeMillis();
-        setStatus("Авто: делаю снимок…");
+        step("Тесты: делаю снимок очками…");
+        ble.sendSetTime();
+        ble.setLedBrightness(0);
+        sleepQuiet(120);
+        playShutter();
         ble.takePhoto(0x30);
+        ble.setLedBrightness(0);
         try {
-            Thread.sleep(900);
+            Thread.sleep(350);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            return;
         }
+        ble.setLedBrightness(0);
         if (!autoRunning) {
             return;
         }
         // Same proven path as the manual photo button: full-resolution frame over glasses Wi-Fi.
         GlassesWifi.Result res = fetchMedia(GlassesWifi.KIND_PHOTO, toTimecode(t0 - 15000), false, capDir, true);
+        ble.setLedBrightness(0);
+        if (!autoRunning) {
+            return;
+        }
         if (res == null || res.file == null) {
             throw new Exception("Новое фото не появилось в списке очков");
         }
@@ -1071,40 +1249,31 @@ public final class JarvisService extends Service {
     }
 
     private void doPhoto(String mode, String question) throws Exception {
-        setStatus("Проверяю связь с очками…");
+        step("1/6 Проверяю связь с очками…");
         ensureConnected(15000);
         File capDir = new File(getExternalFilesDir(null), "captures");
         //noinspection ResultOfMethodCallIgnored
         capDir.mkdirs();
         long t0 = System.currentTimeMillis();
 
-        CountDownLatch l1 = new CountDownLatch(1);
-        synchronized (photoLock) {
-            photoPreview = null;
-            photoInfo = "";
-            photoLatch = l1;
-        }
-        setStatus("Делаю снимок (очки)…");
+        step("2/6 Делаю снимок очками…");
+        ble.setLedBrightness(0);
+        sleepQuiet(120);
+        playShutter();
         ble.takePhoto(0x30);
-        boolean gotPreview = l1.await(2600, TimeUnit.MILLISECONDS);
-        File previewFile = null;
-        if (gotPreview) {
-            byte[] pj;
-            synchronized (photoLock) {
-                pj = photoPreview;
-            }
-            if (pj != null) {
-                previewFile = new File(capDir, "preview_" + t0 + ".jpg");
-                MediaUtils.saveBytes(previewFile, pj);
-                Log.i(TAG, "task: BLE preview saved " + pj.length + "B");
-            }
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
-        Log.i(TAG, "task: BLE preview arrived=" + gotPreview + " file=" + previewFile);
+        // The capture itself may switch the fill light on, so extinguish it again right after.
+        ble.setLedBrightness(0);
 
         File full = null;
+        File previewFile = null;
         String source = "";
         try {
-            setStatus("Забираю полный кадр по Wi‑Fi очков…");
+            step("3/6 Открываю Wi‑Fi очков…");
             GlassesWifi.Result res = fetchMedia(GlassesWifi.KIND_PHOTO, toTimecode(t0 - 10000), false, capDir, true);
             if (res != null && res.file != null) {
                 full = res.file;
@@ -1113,40 +1282,40 @@ public final class JarvisService extends Service {
             }
         } catch (Throwable t) {
             Log.w(TAG, "task: Wi-Fi full photo failed: " + t.getMessage());
+            step("Wi‑Fi очков не сработал: " + t.getMessage());
         }
 
         if (full == null) {
-            if (previewFile == null) {
-                setStatus("Снимаю через BLE‑превью…");
-                CountDownLatch l2 = new CountDownLatch(1);
-                synchronized (photoLock) {
-                    photoPreview = null;
-                    photoInfo = "";
-                    photoLatch = l2;
-                }
-                ble.takePhoto(0x31);
-                boolean ok = l2.await(14000, TimeUnit.MILLISECONDS);
-                byte[] pj = null;
-                synchronized (photoLock) {
-                    pj = photoPreview;
-                }
-                if (ok && pj != null) {
-                    previewFile = new File(capDir, "preview_ble_" + System.currentTimeMillis() + ".jpg");
-                    MediaUtils.saveBytes(previewFile, pj);
-                    Log.i(TAG, "task: fallback BLE preview saved " + pj.length + "B");
-                }
+            step("Запасной путь: BLE‑превью 320×180…");
+            CountDownLatch l2 = new CountDownLatch(1);
+            synchronized (photoLock) {
+                photoPreview = null;
+                photoInfo = "";
+                photoLatch = l2;
             }
-            if (previewFile == null) {
-                throw new Exception("Не удалось получить фото с очков (ни Wi‑Fi, ни BLE)");
+            playShutter();
+            ble.setLedBrightness(0);
+            ble.takePhoto(0x31);
+            boolean ok = l2.await(14000, TimeUnit.MILLISECONDS);
+            byte[] pj = null;
+            synchronized (photoLock) {
+                pj = photoPreview;
             }
-            full = previewFile;
-            source = GlassesWifi.isVpnActive(this)
-                    ? "BLE‑превью 320×180 (VPN блокирует Wi‑Fi — выключите VPN!)"
-                    : "BLE‑превью 320×180 (Wi‑Fi не ответил)";
-        } else if (previewFile != null && !previewFile.equals(full)) {
-            //noinspection ResultOfMethodCallIgnored
-            previewFile.delete();
+            if (ok && pj != null) {
+                previewFile = new File(capDir, "preview_ble_" + System.currentTimeMillis() + ".jpg");
+                MediaUtils.saveBytes(previewFile, pj);
+                full = previewFile;
+                source = GlassesWifi.isVpnActive(this)
+                        ? "BLE‑превью 320×180 (VPN блокирует Wi‑Fi — выключите VPN!)"
+                        : "BLE‑превью 320×180 (Wi‑Fi не ответил)";
+                Log.i(TAG, "task: fallback BLE preview saved " + pj.length + "B");
+            }
         }
+        if (full == null) {
+            throw new Exception("Не удалось получить фото с очков (ни Wi‑Fi, ни BLE)");
+        }
+        ble.setLedBrightness(0);
+        step("Кадр получен: " + MediaUtils.formatSize(full.length()));
         processMedia(Collections.singletonList(full), mode, question, source, full.getAbsolutePath(), false);
     }
 
@@ -1159,6 +1328,7 @@ public final class JarvisService extends Service {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        ble.setLedBrightness(0);
         File capDir = new File(getExternalFilesDir(null), "captures");
         //noinspection ResultOfMethodCallIgnored
         capDir.mkdirs();
@@ -1216,6 +1386,206 @@ public final class JarvisService extends Service {
     }
 
     private GlassesWifi.Result fetchMedia(int kind, long minTimecode, boolean allowOld, File destDir, boolean finish)
+            throws Exception {
+        ensureConnected(8000);
+        String ssid = null;
+        long openAt = 0L;
+        // OPEN_WIFI handshake: the glasses may ignore the first command right after a photo/session,
+        // so repeat until they answer with a fresh SSID (0x25) — that means the AP is starting.
+        for (int i = 0; i < 4; i++) {
+            synchronized (ssidLock) {
+                lastSsid = null;
+            }
+            long sentAt = System.currentTimeMillis();
+            ble.openWifi();
+            String fresh = waitForFreshSsid(2600);
+            if (fresh != null) {
+                ssid = fresh;
+                openAt = sentAt;
+                Log.i(TAG, "task: fresh SSID '" + fresh + "' in " + (System.currentTimeMillis() - sentAt)
+                        + "ms (open_wifi try " + (i + 1) + ")");
+                break;
+            }
+            Log.w(TAG, "task: no 0x25 reply to OPEN_WIFI (try " + (i + 1) + ")");
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (ssid == null) {
+            ssid = cachedSsid;
+            openAt = System.currentTimeMillis();
+            Log.w(TAG, "task: no fresh SSID, using cached '" + ssid + "'");
+        }
+        if (ssid == null || ssid.isEmpty()) {
+            throw new Exception("Не известен SSID Wi‑Fi очков");
+        }
+        Log.i(TAG, "task: glasses SSID='" + ssid + "' kind=" + kind + " min=" + minTimecode + " allowOld=" + allowOld);
+        Exception lastErr = null;
+        boolean connectLogged = false;
+        boolean reOpened = false;
+        try {
+            long deadline = openAt + 95000;
+            while (System.currentTimeMillis() < deadline) {
+                if (cycleAuto && !autoRunning) {
+                    throw new Exception("__auto_stopped__");
+                }
+                long sinceOpen = System.currentTimeMillis() - openAt;
+                if (sinceOpen < 19000) {
+                    long left = 19000 - sinceOpen;
+                    // The AP of the glasses needs ~20 s after OPEN_WIFI before it starts beaconing.
+                    setStatus("Очки запускают Wi‑Fi… " + Math.max(1, (left + 999) / 1000) + " с");
+                    try {
+                        Thread.sleep(Math.min(700, Math.max(1, left)));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    continue;
+                }
+                if (!connectLogged) {
+                    connectLogged = true;
+                    step("4/6 Подключаюсь к Wi‑Fi очков…");
+                } else {
+                    setStatus("Подключаюсь к Wi‑Fi очков…");
+                }
+                GlassesWifi.Session session = null;
+                try {
+                    session = GlassesWifi.openSession(this, ssid, msg -> {
+                        Log.i(TAG, "task: " + msg);
+                        setStatus("Wi‑Fi: " + msg);
+                    }, 5000, 9000);
+                    Log.i(TAG, "task: wifi connected after " + (System.currentTimeMillis() - openAt) + "ms");
+                    List<GlassesWifi.RemoteFile> files = session.list(msg -> {
+                        Log.i(TAG, "task: " + msg);
+                        setStatus(msg);
+                    });
+                    for (GlassesWifi.RemoteFile rf : files) {
+                        Log.i(TAG, "wifi: file " + rf.name + " size=" + rf.size + " tc=" + rf.timecode + " video=" + rf.video);
+                    }
+                    GlassesWifi.RemoteFile chosen = null;
+                    // Exclude the exact file that was already answered by the current auto session.
+                    List<GlassesWifi.RemoteFile> candidates = new ArrayList<>(files);
+                    if (cycleAuto && kind == GlassesWifi.KIND_PHOTO) {
+                        String lastName = lastAutoPhotoName;
+                        if (lastName != null && !lastName.isEmpty()) {
+                            for (int ci = candidates.size() - 1; ci >= 0; ci--) {
+                                if (lastName.equals(candidates.get(ci).name)) candidates.remove(ci);
+                            }
+                        }
+                    }
+                    // The glasses' clock can reset (manifest timestamps then jump to 1970/2098), so
+                    // prefer a file whose name was not present in the previous listing.
+                    if (kind == GlassesWifi.KIND_PHOTO && !allowOld) {
+                        List<GlassesWifi.RemoteFile> fresh = new ArrayList<>();
+                        for (GlassesWifi.RemoteFile rf : candidates) {
+                            if (!rf.video && rf.name != null && !rf.name.isEmpty()
+                                    && (knownGlassesFiles.isEmpty() || !knownGlassesFiles.contains(rf.name))) {
+                                fresh.add(rf);
+                            }
+                        }
+                        if (!fresh.isEmpty()) {
+                            Collections.sort(fresh, (a, b) -> {
+                                int c = Long.compare(b.timecode, a.timecode);
+                                return c != 0 ? c : b.name.compareTo(a.name);
+                            });
+                            chosen = fresh.get(0);
+                            Log.i(TAG, "task: chosen fresh file by name diff: " + chosen.name
+                                    + " tc=" + chosen.timecode + " (new=" + fresh.size() + ")");
+                        }
+                    }
+                    if (chosen == null) {
+                        chosen = GlassesWifi.chooseFile(candidates, kind, minTimecode, allowOld);
+                    }
+                    knownGlassesFiles.clear();
+                    for (GlassesWifi.RemoteFile rf : files) {
+                        if (rf.name != null) knownGlassesFiles.add(rf.name);
+                    }
+                    if (chosen == null) {
+                        Log.i(TAG, "task: no suitable file kind=" + kind + " min=" + minTimecode);
+                        return null;
+                    }
+                    Log.i(TAG, "task: chosen " + chosen.name + " tc=" + chosen.timecode);
+                    String shortName = chosen.name.substring(Math.max(0, chosen.name.lastIndexOf('/') + 1));
+                    setStatus("5/6 Скачиваю " + shortName + "…");
+                    File out = session.download(chosen, destDir, msg -> {
+                        Log.i(TAG, "task: " + msg);
+                        setStatus(msg);
+                    });
+                    if (cycleAuto && kind == GlassesWifi.KIND_PHOTO) {
+                        lastAutoPhotoName = chosen.name;
+                    }
+                    GlassesWifi.Result res = new GlassesWifi.Result();
+                    res.file = out;
+                    res.remoteName = chosen.name;
+                    res.video = chosen.video;
+                    res.timecode = chosen.timecode;
+                    res.size = out.length();
+                    return res;
+                } catch (Exception e) {
+                    lastErr = e;
+                    Log.w(TAG, "task: wifi attempt failed: " + e.getMessage());
+                } finally {
+                    if (session != null) {
+                        try {
+                            session.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(700);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                // If the AP still is not visible after ~40 s, re-issue OPEN_WIFI once.
+                if (!reOpened && lastErr != null && System.currentTimeMillis() - openAt > 42000) {
+                    reOpened = true;
+                    Log.i(TAG, "task: re-issuing OPEN_WIFI after 42s");
+                    ble.openWifi();
+                }
+            }
+            throw lastErr != null ? lastErr : new Exception("Wi‑Fi очков не подключился (таймаут)");
+        } finally {
+            try {
+                ble.setLedBrightness(0);
+            } catch (Throwable ignored) {
+            }
+            if (finish) {
+                try {
+                    ble.finishTransfer(false);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private String waitForFreshSsid(long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        synchronized (ssidLock) {
+            while ((lastSsid == null || lastSsid.isEmpty()) && System.currentTimeMillis() < end) {
+                long wait = end - System.currentTimeMillis();
+                if (wait <= 0) {
+                    break;
+                }
+                try {
+                    ssidLock.wait(Math.min(wait, 400));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (lastSsid == null || lastSsid.isEmpty()) {
+                return null;
+            }
+            return lastSsid;
+        }
+    }
+
+    private GlassesWifi.Result fetchMediaOldUnused(int kind, long minTimecode, boolean allowOld, File destDir, boolean finish)
             throws Exception {
         synchronized (ssidLock) {
             lastSsid = null;
@@ -1297,22 +1667,71 @@ public final class JarvisService extends Service {
     private void processMedia(List<File> images, String mode, String question, String source,
                               String mediaPath, boolean isVideo) throws Exception {
         setStatus("Спрашиваю ИИ…");
-        // Give Android more time to restore the default internet route after glasses Wi-Fi.
-        // (Without it the first TLS request often dies with "Software caused connection abort".)
+        // Give Android a moment to restore the default internet route after glasses Wi-Fi
+        // (postWithRetry retries if the first TLS connection is aborted).
         try {
-            Thread.sleep(1200);
+            Thread.sleep(800);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
         Prefs cfg = Prefs.load(this);
+        if ("answer".equals(mode) && images != null && images.size() == 1 && !isVideo && testsRun) {
+            // "Tests" silent mode: answer ONLY when a test question is recognised and found in the DB.
+            File img = images.get(0);
+            try {
+                step("6/6 Распознаю тест (OCR)…");
+                JSONArray tasks = VisionClient.readTasks(cfg, img);
+                int total = tasks == null ? 0 : tasks.length();
+                List<String> parts = new ArrayList<>();
+                String tickets = "";
+                for (int ti = 0; ti < total; ti++) {
+                    JSONObject task = tasks.optJSONObject(ti);
+                    if (task == null) continue;
+                    PddDb.MatchResult mr = PddDb.matchJson(task);
+                    if (mr == null) continue;
+                    String label = mr.answerLabel == null || mr.answerLabel.trim().isEmpty()
+                            ? String.valueOf(mr.answerN) : mr.answerLabel.trim();
+                    if (total > 1) {
+                        String num = taskNumber(task.optString("label", ""), ti + 1);
+                        parts.add("Задание " + num + " — ответ " + label);
+                    } else {
+                        parts.add("Ответ: " + label);
+                    }
+                    tickets = tickets.isEmpty() ? mr.ticket : tickets + ", " + mr.ticket;
+                }
+                if (parts.isEmpty()) {
+                    AppState.addStep("Тест не распознан / нет в базе — молчу");
+                    setStatus("Тесты: нет теста в кадре — молчу");
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                for (String p : parts) {
+                    if (sb.length() > 0) sb.append(". ");
+                    sb.append(p);
+                }
+                String answerText = sb.toString();
+                AppState.addStep("Тест-ответ: " + answerText + " [" + tickets + "]");
+                List<String> paths = new ArrayList<>();
+                paths.add(img.getAbsolutePath());
+                deliverAnswer(answerText, "answer", question, "ППД база · " + tickets, mediaPath, paths, false);
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "tests: OCR failed, staying silent: " + t.getMessage());
+                AppState.addStep("Тесты: не вижу тест (" + t.getMessage() + ") — молчу");
+                setStatus("Тесты: тест не распознан — молчу");
+                return;
+            }
+        }
         if ("answer".equals(mode) && images != null && images.size() == 1 && !isVideo) {
             File img = images.get(0);
             try {
+                step("6/6 Распознаю вопрос с фото (OCR)…");
                 long ocrStart = System.currentTimeMillis();
                 JSONObject ocr = VisionClient.readQuestion(cfg, img);
                 PddDb.MatchResult mr = PddDb.matchJson(ocr);
                 Log.i(TAG, "pdd: OCR in " + (System.currentTimeMillis() - ocrStart) + "ms, match=" + mr);
                 if (mr != null) {
+                    AppState.addStep("Ответ из базы (" + mr.ticket + "): " + mr.answerN);
                     List<String> paths = new ArrayList<>();
                     paths.add(img.getAbsolutePath());
                     deliverAnswer(String.valueOf(mr.answerN), mode, question,
@@ -1320,9 +1739,13 @@ public final class JarvisService extends Service {
                     return;
                 }
                 Log.i(TAG, "pdd: no confident DB match, falling back to vision answer");
+                step("6/6 В базе нет — спрашиваю ИИ по фото…");
             } catch (Throwable t) {
                 Log.w(TAG, "pdd: OCR/DB failed: " + t.getMessage());
+                step("6/6 OCR не сработал (" + t.getMessage() + ") — спрашиваю ИИ…");
             }
+        } else {
+            step("6/6 Спрашиваю ИИ…");
         }
         long started = System.currentTimeMillis();
         String answer = VisionClient.ask(cfg, images, mode, question);
@@ -1345,7 +1768,9 @@ public final class JarvisService extends Service {
             sourceText = "авто · " + sourceText;
         }
         final String src = sourceText;
-        boolean repeat = isAuto && answer != null && answer.equals(lastAutoAnswer);
+        // In silent "Tests" mode always voice a recognised test (even if the same question is in view again);
+        // in the other auto modes keep the duplicate suppression.
+        boolean repeat = isAuto && !testsRun && answer != null && answer.equals(lastAutoAnswer);
         lastAutoAnswer = answer == null ? "" : answer;
         AppState.lastAnswer = answer;
         AppState.lastMode = mode == null ? "" : mode;
@@ -1357,6 +1782,11 @@ public final class JarvisService extends Service {
         AppState.lastError = "";
         AppState.lastAnswerTime = now;
         appendHistory(now, mode, question, answer, mediaPath, safePaths.isEmpty() ? "" : safePaths.get(0), src, isVideo);
+        String ansLog = answer == null ? "" : answer;
+        if (ansLog.length() > 90) {
+            ansLog = ansLog.substring(0, 90) + "…";
+        }
+        AppState.addStep((isAuto ? "Авто-ответ: " : "Ответ: ") + ansLog + (sourceText.isEmpty() ? "" : "  [" + sourceText + "]"));
         setStatus((isAuto ? "Авто: " : "Ответ: ") + answer);
         AppState.notifyChanged();
         if (repeat) {
@@ -1371,8 +1801,16 @@ public final class JarvisService extends Service {
             if (p.ttsEnabled) {
                 String spoken = answer == null ? "" : answer;
                 if ("answer".equals(mode)) {
-                    String shortA = shortTestAnswer(answer);
-                    spoken = shortA.length() <= 24 ? "Ответ: " + shortA : spoken;
+                    String clean = VisionClient.cleanAnswer(answer == null ? "" : answer);
+                    if (clean.startsWith("Задание") || clean.startsWith("Вопрос")
+                            || clean.startsWith("Ответ:") || clean.contains(" — ответ ")) {
+                        // Single ("Ответ: 2") and multi-task ("Задание 1 — ответ А. …") lines are
+                        // already in the exact form the user wants to hear.
+                        spoken = clean.length() > 220 ? clean.substring(0, 220) : clean;
+                    } else {
+                        String shortA = shortTestAnswer(answer);
+                        spoken = shortA.length() <= 24 ? "Ответ: " + shortA : shortA;
+                    }
                 } else if (testsRun && spoken.length() > 90) {
                     spoken = spoken.substring(0, 90);
                 }
@@ -1381,6 +1819,17 @@ public final class JarvisService extends Service {
                 Log.i(TAG, "tts disabled in prefs");
             }
         });
+    }
+
+    /** Extracts the task number from OCR label ("Задание 3", "Вопрос 7") or falls back to its position. */
+    private static String taskNumber(String label, int fallback) {
+        if (label != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)").matcher(label);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return String.valueOf(fallback);
     }
 
     /** For the "Tests" mode: keep only the short answer itself (letter / number / option), max ~40 chars. */
@@ -1468,6 +1917,7 @@ public final class JarvisService extends Service {
         Log.e(TAG, "task failed (" + what + "): " + msg, t);
         AppState.lastError = msg;
         AppState.status = "Ошибка: " + msg;
+        AppState.addStep("Ошибка (" + what + "): " + msg);
         AppState.notifyChanged();
         main.post(this::updateNotification);
     }
@@ -1477,6 +1927,7 @@ public final class JarvisService extends Service {
         Log.e(TAG, "task failed (" + what + "): " + msg, t);
         AppState.lastError = msg;
         AppState.status = "Ошибка: " + msg;
+        AppState.addStep("Ошибка (" + what + "): " + msg);
         AppState.notifyChanged();
         main.post(() -> {
             updateNotification();
@@ -1538,7 +1989,8 @@ public final class JarvisService extends Service {
         b.setCategory(Notification.CATEGORY_SERVICE);
         b.setContentIntent(activityPending());
         if (autoRunning) {
-            b.addAction(makeAction(android.R.drawable.ic_media_pause, "Стоп авто", ACTION_AUTO_STOP, 17));
+            b.addAction(makeAction(android.R.drawable.ic_media_pause, testsRun ? "Стоп тесты" : "Стоп авто",
+                    ACTION_AUTO_STOP, 17));
         } else if (talking) {
             b.addAction(makeAction(android.R.drawable.ic_media_pause, "Стоп разговор", ACTION_TALK_STOP, 16));
         } else if (recording) {
